@@ -13,12 +13,15 @@ import {
   sumShares,
   workingMinutesOn,
 } from "@/lib/leave/balance";
+import { cookies } from "next/headers";
+
 import {
   CANCELLATION_REQUESTED,
   CANCEL_NEEDS_REASON,
   checkReason,
 } from "@/lib/leave/cancel";
 import {
+  COMMENT_TOO_LONG,
   type DateChoice,
   type Position,
   buildRecords,
@@ -32,6 +35,14 @@ import {
 } from "@/lib/leave/record-edit";
 import { type ScheduleBlock, minutesInsideBlocks, scheduleFor } from "@/lib/leave/schedule";
 import { validateHours } from "@/lib/leave/validate";
+import {
+  LEAVE_DRAFT_COOKIE,
+  LEAVE_DRAFT_MAX_AGE,
+  type LeaveDraft,
+  decodeDraft,
+  encodeDraft,
+  needsSummary,
+} from "@/lib/leave/summary";
 import { createClient } from "@/lib/supabase/server";
 import { reportDbError } from "@/lib/observability/report";
 
@@ -97,6 +108,8 @@ function readRequestForm(formData: FormData) {
     // AC-SUBST-02, AC-SUBST-03: заміна необов'язкова. Вибір один на заявку —
     // PM дозволяє різні заміни на різні записи, але не вимагає цього.
     substituteId: String(formData.get("substitute") ?? "").trim() || null,
+    // Друге коло після зведення (AC-LEAVE-23): тут уже створюємо.
+    confirmed: formData.get("confirmed") === "1",
   };
 }
 
@@ -110,7 +123,7 @@ export async function submitLeaveRequest(formData: FormData) {
     redirect("/login");
   }
 
-  const { leaveType, dates, positionIds, relationship, comment, substituteId } =
+  const { leaveType, dates, positionIds, relationship, comment, substituteId, confirmed } =
     readRequestForm(formData);
 
   // RLS: працівник бачить лише власні посади та їхні розклади.
@@ -155,6 +168,25 @@ export async function submitLeaveRequest(formData: FormData) {
     redirect("/requests?error=" + encodeURIComponent(built.message));
   }
 
+  // AC-LEAVE-23, AC-LEAVE-24: нагадування про довгу «Personal leave» працівник
+  // має побачити У ЗВЕДЕННІ — тобто ДО того, як записи створено. Частку дня
+  // рахуємо тим самим правилом, що й попередження про залишок (вимога 03).
+  const requested = await requestedShare(supabase, claims.sub, built.records);
+  const reminder = longPersonalLeaveReminder(leaveType, requested);
+
+  if (needsSummary(reminder, confirmed)) {
+    await putDraft({
+      leaveType,
+      relationship,
+      comment,
+      dates,
+      positionIds,
+      substituteId,
+      reminder: reminder!,
+    });
+    redirect("/requests?summary=1");
+  }
+
   const { error } = await supabase.rpc("submit_leave_request", {
     p_leave_type: leaveType,
     p_relationship: relationship,
@@ -189,19 +221,11 @@ export async function submitLeaveRequest(formData: FormData) {
   // AC-BALANCE-08, AC-BALANCE-15, AC-BALANCE-17: ОДНЕ попередження на всю
   // заявку, за її сумарною часткою й залишком на момент подання. Заявку воно
   // не зупиняє — тому показуємо як notice, а не error.
-  const { warning, requested } = await overBalanceNotice(
-    supabase,
-    claims.sub,
-    leaveType,
-    built.records,
-  );
+  const { warning } = await overBalanceNotice(supabase, claims.sub, leaveType, built.records);
   if (warning) notices.push(warning);
 
-  // AC-LEAVE-23, AC-LEAVE-24: нагадування про «Personal leave» від двох днів.
-  // Та сама природа, що й попередження вище: заявку не зупиняє, показується
-  // поруч із нею і за тією самою сумарною часткою заявки.
-  const reminder = longPersonalLeaveReminder(leaveType, requested);
-  if (reminder) notices.push(reminder);
+  // Чернетка зведення більше не потрібна: заявку створено.
+  await clearDraft();
 
   const notice = notices.join("; ");
   redirect(notice ? "/requests?notice=" + encodeURIComponent(notice) : "/requests");
@@ -218,20 +242,20 @@ export async function submitLeaveRequest(formData: FormData) {
  * залишком року найранішої дати. PM вимагає одне попередження на заявку й не
  * описує випадку, коли роки різні.
  */
-async function overBalanceNotice(
+/**
+ * Сумарна частка дня всієї заявки — те саме правило, що й у залишку
+ * (вимога 03, AC-BALANCE-06): знаменник — усі робочі хвилини працівника на
+ * дату за розкладами ВСІХ його посад.
+ *
+ * Потрібна двом місцям: нагадуванню про довгу «Personal leave» у зведенні
+ * (AC-LEAVE-23) і попередженню про перевищення залишку (AC-BALANCE-08).
+ */
+async function requestedShare(
   supabase: Awaited<ReturnType<typeof createClient>>,
   employeeId: string,
-  leaveType: string,
   records: readonly { positionId: string; date: string; startsAt: string; endsAt: string }[],
-): Promise<{ warning: string | null; requested: number }> {
-  if (records.length === 0) return { warning: null, requested: 0 };
-
-  // Типи без ліміту не перевищуються ніколи. Нагадування про довгу
-  // «Personal leave» (AC-LEAVE-23) їх теж не стосується, тож рахувати частку
-  // тут ні для чого.
-  if (leaveType !== "sick" && leaveType !== "personal") {
-    return { warning: null, requested: 0 };
-  }
+): Promise<number> {
+  if (records.length === 0) return 0;
 
   // RLS: працівник бачить усі власні посади та їхні розклади.
   const { data: rows } = await supabase
@@ -266,7 +290,28 @@ async function overBalanceNotice(
     requested += sumShares(sharesForDate(minutes, workingMinutesOn(all, date)));
   }
 
-  const earliest = [...byDate.keys()].sort()[0];
+  return requested;
+}
+
+/**
+ * Попередження про перевищення залишку — або `null`, якщо заявка в межах.
+ *
+ * Межа: заявку через межу навчальних років (AC-BALANCE-22) порівнюємо із
+ * залишком року найранішої дати. PM вимагає одне попередження на заявку й не
+ * описує випадку, коли роки різні.
+ */
+async function overBalanceNotice(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  employeeId: string,
+  leaveType: string,
+  records: readonly { positionId: string; date: string; startsAt: string; endsAt: string }[],
+): Promise<{ warning: string | null }> {
+  // Типи без ліміту не перевищуються ніколи.
+  if (records.length === 0) return { warning: null };
+  if (leaveType !== "sick" && leaveType !== "personal") return { warning: null };
+
+  const requested = await requestedShare(supabase, employeeId, records);
+  const earliest = [...records].map((r) => r.date).sort()[0];
   const { data: balance } = await supabase.rpc("employee_balance", {
     p_employee_id: employeeId,
     p_school_year: schoolYearOf(earliest),
@@ -280,7 +325,6 @@ async function overBalanceNotice(
       requested > remaining
         ? overBalanceWarning(leaveType, Math.max(remaining, 0), requested)
         : null,
-    requested,
   };
 }
 
@@ -446,4 +490,63 @@ export async function requestCancellation(formData: FormData) {
   revalidatePath("/requests");
   revalidatePath("/decisions");
   redirect("/requests?notice=" + encodeURIComponent(CANCELLATION_REQUESTED));
+}
+
+/**
+ * Чернетка заявки для зведення — httpOnly cookie, не адреса: у ній коментар
+ * працівника (AC-LEAVE-17), а персональні дані в query-рядок не кладемо.
+ */
+async function putDraft(draft: LeaveDraft): Promise<void> {
+  const encoded = encodeDraft(draft);
+  if (encoded === null) {
+    // Завелика чернетка (дуже довгий коментар): зведення пропускаємо, але
+    // мовчки заявку не створюємо — просимо людину скоротити коментар.
+    redirect("/requests?error=" + encodeURIComponent(COMMENT_TOO_LONG));
+  }
+
+  (await cookies()).set(LEAVE_DRAFT_COOKIE, encoded, {
+    maxAge: LEAVE_DRAFT_MAX_AGE,
+    sameSite: "lax",
+    httpOnly: true,
+    path: "/requests",
+  });
+}
+
+async function clearDraft(): Promise<void> {
+  (await cookies()).delete({ name: LEAVE_DRAFT_COOKIE, path: "/requests" });
+}
+
+/** Чернетка зі зведення — для сторінки. */
+export async function readDraft(): Promise<LeaveDraft | null> {
+  return decodeDraft((await cookies()).get(LEAVE_DRAFT_COOKIE)?.value);
+}
+
+/**
+ * AC-LEAVE-23: «after confirming, the request is created with 2 records».
+ *
+ * Підтвердження зі зведення — та сама дія подання, лише з прапорцем
+ * `confirmed`: один шлях створення заявки, а не другий, схожий.
+ */
+export async function confirmLeaveRequest() {
+  const draft = await readDraft();
+  if (!draft) {
+    redirect("/requests");
+  }
+
+  const formData = new FormData();
+  formData.set("leaveType", draft.leaveType);
+  formData.set("confirmed", "1");
+  if (draft.relationship) formData.set("relationship", draft.relationship);
+  if (draft.comment) formData.set("comment", draft.comment);
+  if (draft.substituteId) formData.set("substitute", draft.substituteId);
+  for (const date of draft.dates) formData.append("date", date);
+  for (const id of draft.positionIds) formData.append("position", id);
+
+  await submitLeaveRequest(formData);
+}
+
+/** «Повернутися до редагування»: чернетку прибираємо, заявки не створюємо. */
+export async function discardLeaveDraft() {
+  await clearDraft();
+  redirect("/requests");
 }
