@@ -220,6 +220,37 @@ describe("заміна в записі заявки", () => {
     );
   });
 
+  it("AC-SUBST-08: працівник бачить посаду своєї заміни — без неї позначки підвищення немає", async () => {
+    // Знайшов PM на прийманні (issue 118): позначка «With upgrade» рахується з
+    // пари назв посад, а політика positions віддавала лише свої. Для teacher1
+    // посада assistant1 була невидима, тож позначка не з'являлася ніколи.
+    const seen = await leave.asUser<{ job_title: string }>(
+      leave.users["teacher1@example.test"],
+      `select job_title from public.positions
+        where employee_id = $1 and kind = 'main'`,
+      [leave.users["assistant1@example.test"]],
+    );
+
+    expect(seen).toEqual([{ job_title: "Assistant" }]);
+  });
+
+  it("AC-SUBST-02: менеджер бачить адресу й посаду заміни на записі, який вирішує", async () => {
+    await submit("teacher1@example.test", [
+      { position: "teacher1@example.test:main", substitute: "assistant1@example.test" },
+    ]);
+
+    const seen = await leave.asUser<{ email: string; job_title: string }>(
+      leave.users["manager1@example.test"],
+      `select p.email, pos.job_title
+         from public.leave_records as rec
+         join public.profiles as p on p.id = rec.substitute_id
+         join public.positions as pos
+           on pos.employee_id = rec.substitute_id and pos.kind = 'main'`,
+    );
+
+    expect(seen).toEqual([{ email: "assistant1@example.test", job_title: "Assistant" }]);
+  });
+
   it("AC-SUBST-15: хто нікого не підміняє — не бачить чужих записів", async () => {
     await submit("teacher1@example.test", [{ position: "teacher1@example.test:main" }]);
 
