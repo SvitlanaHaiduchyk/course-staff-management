@@ -14,8 +14,24 @@
 import { spawnSync } from "node:child_process";
 
 const FULL_SHA = /^[0-9a-f]{40}$/;
+// Скорочений sha теж приймаємо: саме його людина копіює з `git log --oneline`. Нижня межа 7 — довжина, яку друкує git.
+const ANY_SHA = /^[0-9a-f]{7,40}$/;
 
 const short = (sha) => String(sha).slice(0, 7);
+
+/**
+ * Чи це той самий коміт, якщо очікуваний записано скорочено.
+ *
+ * Запуск руками з коротким sha (`npm run smoke -- <url> 244b01a`) порівнювався з повним із `/api/health` і завжди
+ * давав «не збігається», а повідомлення друкувало обидва скороченими — виходило «показує 244b01a, а очікувався
+ * 244b01a». Тепер коротший вважається префіксом довшого, і таке повідомлення неможливе.
+ */
+export function sameCommit(expected, actual) {
+  const a = String(expected).toLowerCase();
+  const b = String(actual).toLowerCase();
+  if (!ANY_SHA.test(a) || !ANY_SHA.test(b)) return false;
+  return a.length <= b.length ? b.startsWith(a) : a.startsWith(b);
+}
 
 /**
  * Запуск git. Окремо від `commitContains`, щоб перевірку можна було перевірити тестом без git-репозиторію.
@@ -36,8 +52,8 @@ export function gitIsAncestor(expected, actual, cwd) {
  * пішло б у git аргументом, а там рядок із `--` на початку був би не комітом, а прапорцем.
  */
 export function commitContains(expected, actual, run = gitIsAncestor) {
-  if (!FULL_SHA.test(String(expected)) || !FULL_SHA.test(String(actual))) return "unknown";
-  if (expected === actual) return "yes";
+  if (!ANY_SHA.test(String(expected)) || !FULL_SHA.test(String(actual))) return "unknown";
+  if (sameCommit(expected, actual)) return "yes";
   return run(expected, actual);
 }
 
@@ -46,7 +62,7 @@ export function commitContains(expected, actual, run = gitIsAncestor) {
  * попереду, а не зламаний.
  */
 export function shaVerdict({ base, expected, actual, contains, target }) {
-  if (!expected || !actual || expected === actual) return { problem: "", note: "" };
+  if (!expected || !actual || sameCommit(expected, actual)) return { problem: "", note: "" };
 
   if (contains === "yes") {
     return {
@@ -55,11 +71,19 @@ export function shaVerdict({ base, expected, actual, contains, target }) {
     };
   }
 
+  // Коміти друкуємо так, як їх дали: скорочувати обидва до семи знаків можна лише тоді, коли вони справді різні
+  // на цій довжині. Інакше в журналі з'являлися б два однакові рядки.
   const why =
     contains === "unknown"
       ? "не вдалося перевірити, чи новіший коміт містить очікуваний — чи повна історія в checkout (fetch-depth: 0)?"
       : target === "deploy"
         ? "адреса деплою показує інший коміт — чи та адреса в client_payload.url?"
         : "деплой main не пройшов чи зроблено Instant Rollback?";
-  return { problem: `${base} показує ${short(actual)}, а очікувався ${short(expected)} — ${why}`, note: "" };
+  // Якщо скорочення збіглися б, показуємо повні рядки — інакше повідомлення нічого не пояснює.
+  const pair =
+    short(actual) === short(expected)
+      ? `${actual}, а очікувався ${expected}`
+      : `${short(actual)}, а очікувався ${short(expected)}`;
+
+  return { problem: `${base} показує ${pair} — ${why}`, note: "" };
 }

@@ -8,7 +8,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 
-import { commitContains, gitIsAncestor, shaVerdict } from "../../scripts/lib/deployed-sha.mjs";
+import {
+  commitContains,
+  gitIsAncestor,
+  sameCommit,
+  shaVerdict,
+} from "../../scripts/lib/deployed-sha.mjs";
 
 const repo = mkdtempSync(path.join(tmpdir(), "smoke-sha-"));
 const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8" }).trim();
@@ -87,5 +92,44 @@ describe("висновок про коміт на деплої", () => {
   it("не змогли перевірити — збій, і сказано саме це", () => {
     const verdict = shaVerdict({ base, expected: newer, actual: older, contains: "unknown", target: "prod" });
     expect(verdict.problem).toContain("fetch-depth");
+  });
+});
+
+describe("скорочений sha", () => {
+  const full = "244b01aa08c8d006258c86e6dc9700c809d8c6a1";
+
+  it("короткий очікуваний — це той самий коміт, що й повний на деплої", () => {
+    // Запуск руками: `npm run smoke -- <url> 244b01a`. До виправлення це давало
+    // «показує 244b01a, а очікувався 244b01a» — обидва друкувалися скороченими.
+    expect(sameCommit("244b01a", full)).toBe(true);
+    expect(sameCommit(full, "244b01a")).toBe(true);
+  });
+
+  it("чужий короткий sha збігом не вважаємо", () => {
+    expect(sameCommit("423c351", full)).toBe(false);
+  });
+
+  it("не sha — завжди ні", () => {
+    expect(sameCommit("--upload-pack=echo", full)).toBe(false);
+    expect(sameCommit("244b01", full)).toBe(false);
+  });
+
+  it("однаковий коміт не дає ні збою, ні рядка в журнал", () => {
+    expect(shaVerdict({ base: "https://example.test", expected: "244b01a", actual: full, contains: "no", target: "prod" }))
+      .toEqual({ problem: "", note: "" });
+  });
+
+  it("різні коміти з однаковим скороченням показуємо повністю", () => {
+    const other = "244b01abbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const { problem } = shaVerdict({
+      base: "https://example.test",
+      expected: full,
+      actual: other,
+      contains: "no",
+      target: "prod",
+    });
+
+    expect(problem).toContain(other);
+    expect(problem).toContain(full);
   });
 });
