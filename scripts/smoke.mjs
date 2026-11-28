@@ -24,7 +24,7 @@
 //     дорівнювати йому: два злиття поспіль законно лишають на проді новіший коміт (інцидент #95). Чому лише для прода
 //     й як це перевіряє git — scripts/lib/deployed-sha.mjs.
 
-import { commitContains, shaVerdict } from "./lib/deployed-sha.mjs";
+import { commitContains, sameCommit, shaVerdict } from "./lib/deployed-sha.mjs";
 
 const [rawBase = process.env.PROD_URL ?? "", expectSha = ""] = process.argv.slice(2);
 // client_payload.url від Vercel може прийти хостом без схеми — додаємо https://.
@@ -89,7 +89,7 @@ async function main() {
       health = { status: r.status, location: r.location };
     }
     // sha=local — Vercel не віддає VERCEL_GIT_COMMIT_SHA: чекати марно.
-    if (!expectSha || health.sha === expectSha || health.sha === "local") break;
+    if (!expectSha || sameCommit(expectSha, String(health.sha)) || health.sha === "local") break;
     // Прод уже містить очікуваний коміт — чекати нічого: вийшов наступний деплой. Прод позаду — чекаємо перемикання
     // домену, як і раніше.
     contains = ancestry ? commitContains(expectSha, String(health.sha)) : "no";
@@ -113,7 +113,7 @@ async function main() {
   }
   if (expectSha && health?.sha === "local") {
     fail.push(`"/api/health": sha=local — у Vercel увімкніть Settings → Environment Variables → «Automatically expose System Environment Variables» і зробіть Redeploy`);
-  } else if (expectSha && health?.sha && health.sha !== expectSha) {
+  } else if (expectSha && health?.sha && !sameCommit(expectSha, String(health.sha))) {
     const { problem, note } = shaVerdict({ base, expected: expectSha, actual: String(health.sha), contains, target });
     if (problem) fail.push(problem);
     if (note) console.log(note);
