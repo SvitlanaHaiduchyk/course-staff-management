@@ -391,7 +391,15 @@ export default async function DecisionsPage({
                             <Label htmlFor={`note-${r.id}`} className="text-xs">
                               {m("decisions.note")}
                             </Label>
-                            <Input id={`note-${r.id}`} name="note" required maxLength={500} className="w-56" />
+                            {/*
+                              Без `required`: інакше браузер зупиняє форму
+                              своїм «Please fill in this field», і людина не
+                              бачить тексту PM «Tell the employee why the record
+                              is cancelled» (AC-CANCEL-09). Та сама пастка вже
+                              ховала текст AC-DECIDE-04 у зрізі WS8.
+                              Порожню примітку відхиляє дія і функція бази.
+                            */}
+                            <Input id={`note-${r.id}`} name="note" maxLength={500} className="w-56" />
                             <Button type="submit" variant="outline" size="sm" className="self-start">
                               {m("decisions.cancelWithNote")}
                             </Button>
@@ -412,10 +420,10 @@ export default async function DecisionsPage({
                               <Label htmlFor={`decline-${r.id}`} className="text-xs">
                                 {m("decisions.comment")}
                               </Label>
+                              {/* Так само без `required` (AC-CANCEL-04). */}
                               <Input
                                 id={`decline-${r.id}`}
                                 name="comment"
-                                required
                                 maxLength={500}
                                 className="w-56"
                               />
