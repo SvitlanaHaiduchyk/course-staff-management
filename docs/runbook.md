@@ -23,7 +23,7 @@
 | Що | Адреса / де шукати |
 |---|---|
 | Прод | https://course-staff-management.vercel.app (гілка `main`) |
-| Staging | гілка `staging`, змінна лише для гілки `APP_ENV=staging`; точну адресу взяти з Vercel → Deployments (фільтр за гілкою) |
+| Staging | гілка `staging`, змінна лише для гілки `APP_ENV=staging`; адреса — `…-git-staging-<team>.vercel.app`, точний рядок у Vercel → Deployments (фільтр за гілкою). Відкривається без входу: див. розділ 6 |
 | Здоров'я | `<адреса>/api/health` → `{"ok":true,"appEnv":"…","supabaseRef":"…","db":"ok","sha":"…"}` |
 | Прогони smoke | Actions → `smoke`: job `prod` — прод, job `deploy` — preview і staging |
 | Vercel | проєкт `course-staff-management` → Deployments, Logs |
@@ -84,7 +84,8 @@ npm install --dry-run
 1. Vercel → Deployments → останній **успішний** деплой → `⋯` → **Promote to Production** (або Instant Rollback).
 2. Перевірити: `/api/health` показує коміт того деплою, `db: ok`.
 3. Пам'ятати: відкат повертає **код**, а не схему бази. Міграцію відкотити не можна — лише нова міграція вперед.
-4. Повернутися до автоматичного просування: наступний push у `main` із виправленням.
+4. **Після відкату автоматичне просування вимкнено.** На Hobby наступні злиття в `main` збираються, але на прод не потрапляють, доки ви не натиснете Promote. Ознака, що прод застряг на відкаті: smoke `prod` червоніє з «показує <старий sha>, а очікувався <новий>».
+   Порядок: злити виправлення в `main` → дочекатися деплою цього коміта у Vercel → `⋯` → **Promote to Production** → перевірити `/api/health`.
 
 ## 3. База на паузі
 
@@ -130,6 +131,8 @@ npm install --dry-run
 - Міграції — лише CI: `db-deploy-staging` (база staging) і, якщо зелено, `db-deploy` (прод). Обидва jobs звіряють ref бази з рядка підключення зі змінними `SUPABASE_STAGING_REF` і `SUPABASE_PROD_REF` і падають, якщо рядок веде не туди.
 - Дані — **лише синтетичні**, акаунти `*@example.test`. Прод-дані в staging не копіюємо ніколи: staging бачать PM, усі preview і агент на розборі.
 - Зламаний staging зупиняє всю команду: на ньому ж UAT і прев'ю PR.
+- **Доступ PM:** захист деплоїв у Vercel вимкнено, тож staging і всі preview відкриваються **за посиланням без входу** — секрет обходу `VERCEL_AUTOMATION_BYPASS_SECRET` для цього не потрібен, і в журналі smoke стоїть `"bypass":false`. Рядок таблиці розділу 1 про «стіну входу Vercel» стосується випадку, коли захист повернуть: поки його немає, причина червоного smoke буде іншою.
+- **Адреса staging** — `https://course-staff-management-git-staging-<team>.vercel.app` (точний рядок — Vercel → Deployments, фільтр за гілкою `staging`). Перед прийманням перемотати гілку: `git push origin main:staging`, потім `npm run smoke -- <URL> <sha>`: `sha` у `/api/health` має збігтися з `main`.
 
 ## 7. Розбір з агентом: профіль «лише пропонує»
 
