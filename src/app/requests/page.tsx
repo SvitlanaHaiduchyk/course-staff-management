@@ -3,16 +3,21 @@ import { redirect } from "next/navigation";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { RecordsTable } from "@/components/records-table";
+import { RequestSummary } from "@/components/request-summary";
 import { RequestForm } from "@/components/request-form";
 import { getMessages } from "@/lib/i18n/server";
 import { todayInKyiv } from "@/lib/leave/today";
 import { loadMyRequests } from "@/lib/supabase/my-requests";
 import { createClient } from "@/lib/supabase/server";
 
+import { readDraft } from "./actions";
+
 
 
 export default async function RequestsPage({ searchParams }: PageProps<"/requests">) {
   const { error, notice } = await searchParams;
+  // AC-LEAVE-23: чернетка зведення живе в httpOnly cookie, а не в адресі.
+  const draft = await readDraft();
   const { lang, m } = await getMessages();
   const supabase = await createClient();
 
@@ -54,6 +59,18 @@ export default async function RequestsPage({ searchParams }: PageProps<"/request
         <Alert role="status" data-testid="request-notice">
           <AlertDescription>{notice}</AlertDescription>
         </Alert>
+      ) : null}
+
+      {/*
+        AC-LEAVE-23: поки є чернетка, показуємо зведення замість форми — саме
+        на ньому працівник бачить нагадування й підтверджує заявку.
+      */}
+      {draft ? (
+        <RequestSummary
+          draft={draft}
+          jobTitleById={new Map(positions.map((p) => [p.id, p.job_title]))}
+          substituteEmail={draft.substituteId ? (emailById.get(draft.substituteId) ?? null) : null}
+        />
       ) : null}
 
       <Card>
