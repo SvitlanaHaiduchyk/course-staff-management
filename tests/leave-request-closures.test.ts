@@ -52,6 +52,29 @@ const earlyDismissal: Closure = {
 };
 
 describe("заявка проти шкільного календаря", () => {
+  it("AC-CAL-03: закрита дата називає закриття навіть із посадою без розкладу в цей день", () => {
+    // Другий випадок із issue 116: обидві посади позначені, перша дата закрита,
+    // друга — звичайна. Поки посада без розкладу валила заявку, працівник бачив
+    // «You have no working hours on this day» і не бачив назви закриття зовсім.
+    const result = buildRecords(
+      sick([
+        { date: MONDAY, positions: [wholeDayOn(main.id), wholeDayOn(additional.id)] },
+        { date: TUESDAY, positions: [wholeDayOn(main.id), wholeDayOn(additional.id)] },
+      ]),
+      [main, additional],
+      [holiday],
+    );
+
+    expect(result.ok).toBe(true);
+    expect(result.ok && result.skipped).toEqual([
+      { date: MONDAY, message: schoolClosedMessage("Winter break") },
+    ]);
+    // Вівторок: лише основна посада — додаткова цього дня не працює.
+    expect(result.ok && result.records).toEqual([
+      { positionId: "pos-main", date: TUESDAY, startsAt: "08:30", endsAt: "15:30" },
+    ]);
+  });
+
   it("AC-CAL-03: закрита на цілий день дата відпадає з назвою закриття, решта дат лишається", () => {
     const result = buildRecords(
       sick([

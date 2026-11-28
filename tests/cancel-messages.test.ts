@@ -17,15 +17,16 @@ import path from "node:path";
 
 import { describe, expect, it } from "vitest";
 
+// Форми скасування живуть у картці, винесеній зі сторінки рішень.
 const page = readFileSync(
-  path.join(process.cwd(), "src", "app", "decisions", "page.tsx"),
+  path.join(process.cwd(), "src", "components", "cancellations-card.tsx"),
   "utf8",
 );
 
 /** Властивості поля `<Input name="…" …/>` як вони записані в коді. */
 function fieldProps(name: string) {
   const match = page.match(new RegExp(`<Input[^>]*name=["']${name}["'][^>]*/>`, "s"));
-  expect(match, `немає поля ${name} на сторінці рішень`).not.toBeNull();
+  expect(match, `немає поля ${name} у картці скасувань`).not.toBeNull();
   return match?.[0] ?? "";
 }
 

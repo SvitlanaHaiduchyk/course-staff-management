@@ -160,6 +160,24 @@ function recordsFor(planned: PlannedPosition, date: string, closure: Closure | n
     return { kind: "records", records: [] };
   }
 
+  // Посада, яка цього дня тижня не працює ВЗАГАЛІ, теж просто не дає запису.
+  //
+  // Основний сценарій вимоги PM, крок 2: «For each date the portal shows the
+  // employee's positions that have a schedule on that weekday» — отже посада
+  // без розкладу в цей день до заявки не потрапляє, а не валить її.
+  //
+  // Без цієї гілки працівник із двома посадами не міг подати заявку на жоден
+  // день, крім понеділка: додаткова посада (пн 15:45–17:00) позначена за
+  // замовчуванням і давала «You have no working hours on this day» на всю
+  // заявку, ховаючи навіть повідомлення про закритий день (знайшов PM на
+  // прийманні релізу, issue 116).
+  //
+  // Дата, у якій ЖОДНА посада не працює, і далі відпадає зі своїм
+  // повідомленням — це робить planDay (AC-LEAVE-06, AC-LEAVE-21).
+  if (onDate.length === 0) {
+    return { kind: "records", records: [] };
+  }
+
   // AC-LEAVE-01, AC-LEAVE-02: «цілий день» — усі блоки розкладу посади на цю дату.
   const range = choice.wholeDay ? wholeDayRange(blocks) : (choice.hours ?? null);
 
