@@ -95,6 +95,27 @@ describe("створення записів із заявки", () => {
     expect(result.ok && result.records[0].positionId).toBe("pos-main");
   });
 
+  it("AC-LEAVE-01: посада без розкладу в цей день заявці не заважає", () => {
+    // Знайшов PM на прийманні релізу (issue #116): у teacher1 обидві посади
+    // позначені за замовчуванням, а додаткова працює лише в понеділок. Заявка
+    // на будь-який інший день падала з «You have no working hours on this day»,
+    // хоча за основною посадою день робочий.
+    //
+    // Основний сценарій вимоги 01, крок 2: портал показує посади, які МАЮТЬ
+    // розклад у цей день тижня, — отже посада без розкладу просто не дає запису.
+    const result = buildRecords(
+      sick([{ date: TUESDAY, positions: [wholeDay(main.id), wholeDay(additional.id)] }]),
+      [main, additional],
+      NO_CLOSURES,
+    );
+
+    expect(result).toEqual({
+      ok: true,
+      records: [{ positionId: "pos-main", date: TUESDAY, startsAt: "08:30", endsAt: "15:30" }],
+      skipped: [],
+    });
+  });
+
   it("AC-LEAVE-05: дві дати дають по запису на дату в одній заявці", () => {
     const result = buildRecords(
       sick([
